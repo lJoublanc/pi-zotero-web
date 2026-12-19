@@ -95,7 +95,23 @@ never invent items, keys, or citations.
        for text. Reads over ~500k chars / ~100 pages are capped server-side;
        truncate and note it. The tool reads the file itself — the text never
        enters context.
-6. File into collections: `zotero_collection action=add` preserving
+6. While the extracted text is still on disk, extract the abstract and store
+   it in the parent record's `abstractNote`:
+   - Locate the abstract section in the tmp text file (grep for `abstract`,
+     read only that small region — never the whole plaintext).
+   - Two-column PDFs interleave columns in stream order: the abstract runs
+     down one column while the other column's text is mixed in. Reconstruct
+     the abstract by taking only the abstract's column lines (or re-extract
+     page 1 with a layout-aware converter such as `pdftotext -layout` or
+     `pymupdf4llm`), and join hyphen-broken words.
+   - Strip the `Abstract` heading and stop before `Categories`, `Keywords`,
+     `General Terms`, or the first numbered section.
+   - `zotero_item action=get` the parent item for its fresh `version`, then
+     `action=update` with `{"abstractNote": "..."}`. Keep other fields
+     untouched; omit the update if an abstract is already present.
+   - This is the one place where paper text may enter context: the abstract
+     only (a paragraph), because it must be written as an item field.
+7. File into collections: `zotero_collection action=add` preserving
    memberships.
 
 ### Fulltext without the file (quota fallback)
