@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { basename } from "node:path";
+import { basename, extname } from "node:path";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { ZOTERO_API_BASE } from "./provider.ts";
@@ -716,13 +716,48 @@ interface UploadAuthorization {
  *   4. Register the upload.
  * Returns the created attachment item.
  */
+/**
+ * Sanitise a proposed stored filename: strip path separators and other
+ * characters that are illegal or awkward on common filesystems, collapse
+ * whitespace, and truncate the stem (keeping the extension) so the result
+ * stays well within filesystem limits.
+ */
+export function sanitizeUploadFilename(name: string): string {
+	const trimmed = name.trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-");
+	const ext = extname(trimmed);
+	let stem = ext ? trimmed.slice(0, -ext.length) : trimmed;
+	stem = stem.replace(/\s+/g, " ").replace(/[. ]+$/u, "").trim();
+	if (stem.length > 180) stem = stem.slice(0, 180).trimEnd();
+	return stem ? stem + ext : trimmed;
+}
+
+/**
+ * Decide the stored filename for an upload. An explicit `filename` wins;
+ * otherwise a supplied title is sanitised and given the local file's
+ * extension, so uploads do not inherit throwaway temporary names such as
+ * an item key; otherwise the local basename is used unchanged.
+ */
+export function resolveUploadFilename(
+	filePath: string,
+	opts: { title?: string; filename?: string } = {},
+): string {
+	if (opts.filename?.trim()) return sanitizeUploadFilename(opts.filename);
+	const base = basename(filePath);
+	const title = opts.title?.trim();
+	if (!title) return base;
+	const ext = extname(base);
+	let stem = ext && title.toLowerCase().endsWith(ext.toLowerCase()) ? title.slice(0, -ext.length) : title;
+	const sanitized = sanitizeUploadFilename(stem + ext);
+	return sanitized === ext || sanitized.trim() === "" ? base : sanitized;
+}
+
 export async function uploadAttachmentFile(
 	cfg: ZoteroConfig,
-	opts: { parentKey: string; filePath: string; title?: string; contentType?: string },
+	opts: { parentKey: string; filePath: string; title?: string; filename?: string; contentType?: string },
 	signal?: AbortSignal,
 ): Promise<ZoteroItem> {
 	const bytes = await readFile(opts.filePath);
-	const filename = basename(opts.filePath);
+	const filename = resolveUploadFilename(opts.filePath, opts);
 	const md5 = createHash("md5").update(bytes).digest("hex");
 	const contentType = opts.contentType ?? "application/pdf";
 
@@ -735,6 +770,7 @@ export async function uploadAttachmentFile(
 				parentItem: opts.parentKey,
 				linkMode: "imported_file",
 				title: opts.title ?? filename,
+				filename,
 				contentType,
 				charset: "",
 				tags: [],
@@ -746,12 +782,17 @@ export async function uploadAttachmentFile(
 	const attachKey = created.key;
 
 	// 2. Get upload authorization.
-	const authBody = new URLSearchParams({
-		md5,
-		filename,
-		filesize: String(bytes.length),
-		mtime: String(Date.now()),
-	});
+	// Encode spaces as %20 rather than +: the Local API decodes form values
+	// with decodeURIComponent alone, which leaves + as a literal plus in the
+	// stored filename (see Zotero 10.0.5 local-API filename bug).
+	const authBody = [
+		["md5", md5],
+		["filename", filename],
+		["filesize", String(bytes.length)],
+		["mtime", String(Date.now())],
+	]
+		.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+		.join("&");
 	const authRes = await zoteroFetch(cfg, `${prefix(cfg)}/items/${attachKey}/file`, {
 		method: "POST",
 		signal,
@@ -759,7 +800,7 @@ export async function uploadAttachmentFile(
 			"Content-Type": "application/x-www-form-urlencoded",
 			"If-None-Match": "*",
 		},
-		body: authBody.toString(),
+		body: authBody,
 	});
 	const auth = (await authRes.json()) as UploadAuthorization;
 

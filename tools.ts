@@ -505,7 +505,13 @@ export function registerZoteroTools(pi: ExtensionAPI): void {
 			filePath: Type.Optional(
 				Type.String({ description: "Local file path to upload (upload) or write to (download)." }),
 			),
-			title: Type.Optional(Type.String({ description: "Optional attachment title for upload (defaults to filename)." })),
+			title: Type.Optional(Type.String({ description: "Optional attachment title for upload (defaults to the stored filename)." })),
+			filename: Type.Optional(
+				Type.String({
+					description:
+						"Optional stored filename for upload. Defaults to the sanitised title plus the file extension when a title is given, otherwise the local file's basename.",
+				}),
+			),
 			contentType: Type.Optional(Type.String({ description: "Optional MIME type for upload (default application/pdf)." })),
 		}),
 		async execute(_id, params, signal, _onUpdate, ctx) {
@@ -528,6 +534,7 @@ export function registerZoteroTools(pi: ExtensionAPI): void {
 							parentKey,
 							filePath: params.filePath,
 							title: params.title,
+							filename: params.filename,
 							contentType: params.contentType,
 						},
 						signal,

@@ -38,6 +38,7 @@ import {
 	updateCollection,
 	updateItem,
 	uploadAttachmentFile,
+	resolveUploadFilename,
 	getFullText,
 } from "../client.ts";
 import { assertHeader, mockFetch, type FetchCall } from "./_mock.ts";
@@ -278,6 +279,43 @@ describe("client file upload", () => {
 		const suffix = "\r\n--xyz--\r\n";
 		assert.equal(s3Buf.toString("latin1"), prefix + content.toString("latin1") + suffix);
 
+		handle.restore();
+		await rm(dir, { recursive: true, force: true });
+	});
+
+	it("derives the stored filename from the title and %20-encodes spaces", async () => {
+		assert.equal(resolveUploadFilename("/tmp/KEY12345.pdf", {}), "KEY12345.pdf");
+		assert.equal(
+			resolveUploadFilename("/tmp/KEY12345.pdf", { title: "Flatt et al. 2023 - Rhombus" }),
+			"Flatt et al. 2023 - Rhombus.pdf",
+		);
+		assert.equal(
+			resolveUploadFilename("/tmp/x.pdf", { title: "A/B: C?", filename: "custom name.pdf" }),
+			"custom name.pdf",
+		);
+		assert.equal(resolveUploadFilename("/tmp/x.pdf", { title: "A/B: C?" }), "A-B- C-.pdf");
+
+		const dir = await mkdtemp(join(tmpdir(), "zotero-"));
+		const filePath = join(dir, "KEY12345.pdf");
+		await writeFile(filePath, Buffer.from("%PDF-1.4 fake pdf bytes"));
+		const calls: FetchCall[] = [];
+		const handle = mockFetch((c) => {
+			calls.push(c);
+			if (c.method === "POST" && c.url.endsWith("/users/42/items")) {
+				return json(200, { successful: { "0": { key: "ATT1", version: 1, data: { itemType: "attachment" } } }, success: { "0": "ATT1" }, unchanged: {}, failed: {} });
+			}
+			if (c.method === "POST" && c.url.endsWith("/users/42/items/ATT1/file") && (c.body as string).startsWith("md5=")) {
+				return json(200, { url: "https://s3.example.com/upload", contentType: "application/pdf", prefix: "", suffix: "", uploadKey: "UPLOADKEY" });
+			}
+			if (c.method === "POST" && c.url === "https://s3.example.com/upload") return { status: 201, body: "" };
+			if (c.method === "POST" && c.url.endsWith("/users/42/items/ATT1/file")) return { status: 200, body: "" };
+			return undefined;
+		});
+		await uploadAttachmentFile(CFG, { parentKey: "PARENT", filePath, title: "Flatt et al. 2023 - Rhombus" });
+		const createBody = JSON.parse(calls[0].body as string) as Array<Record<string, unknown>>;
+		assert.equal(createBody[0].filename, "Flatt et al. 2023 - Rhombus.pdf");
+		assert.match(calls[1].body as string, /filename=Flatt%20et%20al\.%202023%20-%20Rhombus\.pdf/);
+		assert.doesNotMatch(calls[1].body as string, /filename=[^&]*\+/);
 		handle.restore();
 		await rm(dir, { recursive: true, force: true });
 	});
